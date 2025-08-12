@@ -1,4 +1,3 @@
-
 import streamlit as st
 import pandas as pd
 import numpy as np
@@ -23,7 +22,10 @@ USERS = {
 
 def load_data():
     if DATA_CSV.exists():
-        return pd.read_csv(DATA_CSV, dtype={"prev_gruz":float,"prev_money":float})
+        df = pd.read_csv(DATA_CSV, dtype={"prev_gruz":float,"prev_money":float})
+        # Обеспечим, что дата подписания - datetime
+        df['signed'] = pd.to_datetime(df['signed'], errors='coerce')
+        return df
     else:
         return pd.DataFrame(columns=["id","company","type","gruz","money","paid","prev_gruz","prev_money","instalments","manager","signed"])
 
@@ -104,7 +106,20 @@ else:
             new_id = int(df['id'].max()+1) if not df.empty else 1
             prev_g = None
             prev_m = None
-            df = df.append({"id":new_id,"company":company,"type":typ,"gruz":gruz,"money":money,"paid":paid,"prev_gruz":prev_g,"prev_money":prev_m,"instalments":inst,"manager":mgr,"signed":signed.strftime('%Y-%m-%d')}, ignore_index=True)
+            new_row = {
+                "id": new_id,
+                "company": company,
+                "type": typ,
+                "gruz": gruz,
+                "money": money,
+                "paid": paid,
+                "prev_gruz": prev_g,
+                "prev_money": prev_m,
+                "instalments": inst,
+                "manager": mgr,
+                "signed": signed.strftime('%Y-%m-%d')
+            }
+            df = pd.concat([df, pd.DataFrame([new_row])], ignore_index=True)
             save_data(df)
             st.success("Сделка добавлена.")
             st.experimental_rerun()
@@ -115,13 +130,15 @@ else:
     if editable_df.empty:
         st.info("Нет доступных сделок для редактирования.")
     else:
-        # Select company to edit
-        sel = st.selectbox("Выберите сделку для редактирования (по id и компании)", [(int(r.id), f\"{int(r.id)} - {r.company}\") for r in editable_df.itertuples()])
+        sel = st.selectbox(
+            "Выберите сделку для редактирования (по id и компании)",
+            [(int(r.id), f"{int(r.id)} - {r.company}") for r in editable_df.itertuples()]
+        )
         sel_id = sel[0] if isinstance(sel, tuple) else int(sel[0])
         row = df[df['id']==sel_id].iloc[0].to_dict()
 
         with st.form("edit_form"):
-            st.write(f\"Редактирование сделки ID {int(row['id'])}\")
+            st.write(f"Редактирование сделки ID {int(row['id'])}")
             company = st.text_input("Компания", value=row['company'])
             typ = st.selectbox("Тип сделки", ["new","renewal"], index=0 if row['type']=="new" else 1)
             gruz = st.number_input("Груз (₸)", value=int(row['gruz']), step=1000)
@@ -191,32 +208,34 @@ with col1:
     st.dataframe(summary_df[['manager','companies','gruz_actual','money_paid','pct','badges']], use_container_width=True)
 with col2:
     # Simple gamified visuals
-    st.metric("Общий прогресс (груз/деньги среднее)", f\"{round(((df['gruz'].sum()/plan_gruz)+(df['paid'].sum()/plan_money))/2*100,2)}%\") 
+    overall_progress = 0
+    if plan_gruz > 0 and plan_money > 0:
+        overall_progress = round(((df['gruz'].sum()/plan_gruz)+(df['paid'].sum()/plan_money))/2*100,2)
+    st.metric("Общий прогресс (груз/деньги среднее)", f"{overall_progress}%")
     # show top badge
     if not summary_df.empty and summary_df.iloc[0]['pct']>0:
-        st.success(f\"Лидер: {summary_df.iloc[0]['manager']} — {summary_df.iloc[0]['pct']}%\") 
+        st.success(f"Лидер: {summary_df.iloc[0]['manager']} — {summary_df.iloc[0]['pct']}%")
         st.balloons()
 
 # Leaderboard bars
 st.markdown("---")
 st.subheader("Лидерборд (вклад в план, %)")
 for i, r in summary_df.iterrows():
-    st.progress(min(100, r['pct']/1.0/1.0))  # simple progress bar visualization
-    st.write(f\"**{r['manager']}** — {r['pct']}% ({r['companies']} компаний) — {r['badges']}\")
+    st.progress(min(100, r['pct']))
+    st.write(f"**{r['manager']}** — {r['pct']}% ({r['companies']} компаний) — {r['badges']}")
 
 # Show deals table with inline highlights
 st.markdown("---")
-st.subheader(\"Сделки (цветовая подсветка рассрочки/удержания)\")
+st.subheader("Сделки (цветовая подсветка рассрочки/удержания)")
 def highlight_row(row):
     if row['instalments']>1 and row['paid']<row['money']:
         return ['background-color: #fff4e5']*len(row)
-    if row['type']=='renewal' and (not pd.isna(row['prev_gruz']) and row['gruz']>=row['prev_gruz'] and not pd.isna(row['prev_money']) and row['money']>=row['prev_money']):
-        return ['background-color: #e8fff0']*len(row)
+    if row['type']=='renewal' and row['gruz']>=row.get('prev_gruz',0) and row['money']>=row.get('prev_money',0):
+        return ['background-color: #e6ffe6']*len(row)
     return ['']*len(row)
 
-st.dataframe(df.style.apply(highlight_row, axis=1), use_container_width=True)
+st.dataframe(df.style.apply(highlight_row, axis=1))
 
-# Footer: Notes about deployment and Google Sheets
-st.markdown(\"---\")
-st.info(\"Прототип: данные сохраняются в CSV на сервере. Для совместной работы и постоянного хранения подключите Google Sheets или базу данных. В продакшене используйте SSO (Keycloak/Okta) или Google OAuth).\")
-st.write(\"**Далее:** я могу помочь задеплоить этот прототип на Streamlit Cloud и связать с Google Sheets для онлайн-редактирования со смартфона. Напиши — и я подробно опишу шаги, или подготовлю GitHub-репозиторий с этим кодом.\")
+st.markdown("---")
+st.caption("© 2025 by RauanCRM — prototype demo.")
+
